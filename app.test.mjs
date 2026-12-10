@@ -42,6 +42,69 @@ test('only confirmed signed responses show success', async () => {
     assert.deepEqual(h.calls, [expected]);
   }
 });
+test('balance amounts keep two decimals, including zero', () => {
+  const h = harness();
+  assert.equal(vm.runInContext('formatBalance(5102.23)', h.context), '$5,102.23');
+  assert.equal(vm.runInContext('formatBalance(0)', h.context), '$0.00');
+  assert.equal(vm.runInContext('formatBalance("0.00")', h.context), '$0.00');
+  assert.equal(vm.runInContext('formatBalance(null)', h.context), null);
+  assert.equal(vm.runInContext('balanceSentence(5102.23)', h.context), "Balance for today's order: $5,102.23");
+});
+test('victoria_norman does not use the Costco page renderer', async () => {
+  const h = harness();
+  h.context.response = Response.json({
+    status: 'pending',
+    form_type: 'victoria_norman',
+    header: 'Victoria Norman',
+    customer_name: 'Sample Customer',
+    balance_amount: 5102.23,
+    contract_pdf_url: 'https://example.test/contract.pdf',
+  });
+  vm.runInContext(`
+    renderVictoriaNorman = () => calls.push('vn');
+    renderPages = () => calls.push('pages');
+    renderUnsupported = () => calls.push('unsupported');
+  `, h.context);
+  await vm.runInContext('handleLoadResponse(response, 0)', h.context);
+  assert.deepEqual(h.calls, ['vn']);
+});
+test('costco pages still render the Costco form', async () => {
+  const h = harness();
+  h.context.response = Response.json({
+    status: 'pending',
+    form_type: 'costco',
+    pages: [{ page: 1, image_url: 'https://example.test/p.png' }],
+  });
+  vm.runInContext(`
+    renderVictoriaNorman = () => calls.push('vn');
+    renderPages = () => calls.push('pages');
+    renderUnsupported = () => calls.push('unsupported');
+  `, h.context);
+  await vm.runInContext('handleLoadResponse(response, 0)', h.context);
+  assert.deepEqual(h.calls, ['pages']);
+});
+test('an unsupported form type still explains that it is not supported', async () => {
+  const h = harness();
+  h.context.response = Response.json({ status: 'pending', form_type: 'other_form' });
+  vm.runInContext(`
+    renderVictoriaNorman = () => calls.push('vn');
+    renderPages = () => calls.push('pages');
+    renderUnsupported = () => calls.push('unsupported');
+  `, h.context);
+  await vm.runInContext('handleLoadResponse(response, 0)', h.context);
+  assert.deepEqual(h.calls, ['unsupported']);
+});
+test('flag off and a missing contract have their own screens', async () => {
+  for (const [code, error, name] of [[403, 'flag_off', 'flag'], [422, 'contract_unavailable', 'contract']]) {
+    const h = harness(Response.json({ error }, { status: code }));
+    vm.runInContext(`
+      renderFlagOff = () => calls.push('flag');
+      renderContractUnavailable = () => calls.push('contract');
+    `, h.context);
+    await vm.runInContext("postSignature('synthetic-signature')", h.context);
+    assert.deepEqual(h.calls, [name]);
+  }
+});
 test('loading a claimed record shows pending confirmation without another signing form', async () => {
   const h = harness();
   h.context.response = Response.json({ status: 'processing' }, { status: 423 });

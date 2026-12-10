@@ -712,3 +712,110 @@ body.modal-open {
 .pad-actions .row .btn {
   flex: 1;
 }
+
+.vn-head {
+  background: var(--navy);
+  color: #fff;
+  border-bottom: 4px solid var(--gold);
+  padding: calc(18px + env(safe-area-inset-top)) 16px 16px;
+}
+
+.test-banner + .vn-head {
+  padding-top: 18px;
+}
+
+.vn-head .brand {
+  color: #fff;
+}
+
+.vn-kicker {
+  margin: 0 0 4px;
+  color: var(--gold);
+  font-size: 0.8rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.vn-head h1 {
+  overflow-wrap: anywhere;
+}
+
+.balance-line {
+  margin: 0;
+}
+
+.balance-panel {
+  width: min(480px, calc(100% - 24px));
+  margin: 12px auto 0;
+  padding: 12px 14px;
+  border: 1px solid #b7e0c8;
+  border-left: 4px solid var(--green);
+  border-radius: 12px;
+  background: #f3faf6;
+  color: var(--navy);
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.vn-pdf {
+  width: min(480px, 100%);
+  margin: 12px auto;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 40, 63, 0.08);
+}
+
+.vn-pdf-loading {
+  padding: 28px 16px;
+}
+
+.vn-pdf .pdf-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+.vn-sign {
+  width: min(480px, calc(100% - 24px));
+  margin: 0 auto 16px;
+}
+
+.vn-sign .btn {
+  margin-top: 12px;
+}
+
+body.is-form[data-form="victoria_norman"] {
+  padding-top: 0;
+  padding-bottom: calc(148px + env(safe-area-inset-bottom));
+  background: var(--paper);
+}
+
+body[data-form="victoria_norman"] .sign-bar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  width: min(480px, 100%);
+}
+
+body[data-form="victoria_norman"] .sign-bar .form-error {
+  flex: 1 0 100%;
+}
+
+body[data-form="victoria_norman"] .sign-bar .balance-line {
+  flex: 1 1 12rem;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: var(--navy);
+  font-size: 0.95rem;
+  font-weight: 800;
+  line-height: 1.25;
+}
+
+body[data-form="victoria_norman"] .sign-bar .btn {
+  width: auto;
+  flex: 0 0 auto;
+  min-width: 6.75rem;
+}

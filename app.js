@@ -26,6 +26,12 @@ let activePad = null;
 let submitting = false;
 let padHasInk = false;
 let announceTimer = 0;
+let pdfRenderToken = 0;
+let pdfBytes = null;
+let paintedWidth = 0;
+let pdfResizeTimer = 0;
+let activePdfDoc = null;
+let pdfjsPromise = null;
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch]);
@@ -48,7 +54,16 @@ function unmountPad() {
 
 function cleanupForm() {
   document.body.classList.remove('is-form', 'modal-open');
+  delete document.body.dataset.form;
+  pdfRenderToken += 1;
+  pdfBytes = null;
+  paintedWidth = 0;
+  window.clearTimeout(pdfResizeTimer);
+  const doc = activePdfDoc;
+  activePdfDoc = null;
+  if (doc && typeof doc.destroy === 'function') doc.destroy().catch(() => {});
   window.removeEventListener('resize', fitAllText);
+  window.removeEventListener('resize', onPdfResize);
   document.removeEventListener('keydown', onEscape);
   unmountPad();
 }
@@ -121,6 +136,27 @@ function formatWhen(value, mode) {
   } catch {
     return raw;
   }
+}
+
+function formatBalance(value) {
+  let number = value;
+  if (typeof number === 'string') {
+    const trimmed = number.trim();
+    if (!/^-?\d+(\.\d+)?$/.test(trimmed)) return null;
+    number = Number(trimmed);
+  }
+  if (typeof number !== 'number' || !Number.isFinite(number)) return null;
+  const negative = number < 0;
+  const cents = Math.round((Math.abs(number) + Number.EPSILON) * 100);
+  const whole = Math.floor(cents / 100);
+  const frac = String(cents % 100).padStart(2, '0');
+  const grouped = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (negative ? '-' : '') + '$' + grouped + '.' + frac;
+}
+
+function balanceSentence(value) {
+  const money = formatBalance(value);
+  return money ? "Balance for today's order: " + money : '';
 }
 
 function pacificStamp(date) {
@@ -280,6 +316,326 @@ function renderUnsupported(data) {
         '<h2>' + escapeHtml(detail) + '</h2>' +
       '</section>',
   });
+}
+
+function victoriaHeading(data) {
+  const header = data && typeof data.header === 'string' ? data.header.trim() : '';
+  if (header && header.length <= 80) return header;
+  return 'Victoria Norman';
+}
+
+function renderFlagOff(data) {
+  screen({
+    state: 'flag-off',
+    title: 'Signing is turned off',
+    lede: "This sign-off can't be completed right now. Please contact MTS Installations.",
+    test: isTestRecord(data),
+    body:
+      '<section class="card status-card warn">' +
+        '<h2>Nothing was signed</h2>' +
+        '<p class="help spaced">Ask MTS Installations when signing is available again.</p>' +
+      '</section>',
+  });
+}
+
+function renderContractUnavailable(data) {
+  screen({
+    state: 'contract-unavailable',
+    title: "The contract isn't available",
+    lede: "We couldn't open the contract for this sign-off. Ask your installer for a new link.",
+    test: isTestRecord(data),
+    body:
+      '<section class="card status-card warn">' +
+        "<h2>The contract file isn't ready</h2>" +
+        '<p class="help spaced">Nothing was signed.</p>' +
+        '<div class="actions">' +
+          '<button type="button" class="btn btn-primary" id="retry">Try again</button>' +
+        '</div>' +
+      '</section>',
+  });
+  const retry = document.getElementById('retry');
+  if (retry) retry.addEventListener('click', () => { load(); });
+}
+
+function loadPdfJs() {
+  if (!pdfjsPromise) {
+    const base = new URL('vendor/pdfjs/pdf.min.mjs', window.location.href);
+    pdfjsPromise = import(base.href).then((pdfjs) => {
+      pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', base).href;
+      return pdfjs;
+    }).catch((error) => {
+      pdfjsPromise = null;
+      throw error;
+    });
+  }
+  return pdfjsPromise;
+}
+
+function onPdfResize() {
+  const host = document.getElementById('vn-pdf');
+  if (!host || !pdfBytes) return;
+  if (Math.abs(host.clientWidth - paintedWidth) < 2) return;
+  window.clearTimeout(pdfResizeTimer);
+  const token = pdfRenderToken;
+  pdfResizeTimer = window.setTimeout(() => {
+    paintPdf(host, pdfBytes, token).catch(() => {
+      if (token !== pdfRenderToken) return;
+      renderContractUnavailable(loaded);
+    });
+  }, 150);
+}
+
+async function paintPdf(host, bytes, token) {
+  if (!host) throw new Error('pdf-host');
+  const pdfjs = await loadPdfJs();
+  if (token !== pdfRenderToken) return;
+  const task = pdfjs.getDocument({
+    data: bytes.slice(0),
+    standardFontDataUrl: new URL('vendor/pdfjs/standard_fonts/', window.location.href).href,
+    isEvalSupported: false,
+    disableAutoFetch: true,
+  });
+  const doc = await task.promise;
+  if (token !== pdfRenderToken) {
+    doc.destroy().catch(() => {});
+    return;
+  }
+  if (activePdfDoc && activePdfDoc !== doc) activePdfDoc.destroy().catch(() => {});
+  activePdfDoc = doc;
+  if (!doc.numPages) throw new Error('pdf-empty');
+  const cssWidth = host.clientWidth || Math.min(window.innerWidth || 320, 480);
+  const ratio = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+  const canvases = [];
+  for (let i = 1; i <= doc.numPages; i += 1) {
+    if (token !== pdfRenderToken) return;
+    const page = await doc.getPage(i);
+    const base = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: (cssWidth / base.width) * ratio });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(viewport.width));
+    canvas.height = Math.max(1, Math.floor(viewport.height));
+    canvas.className = 'pdf-canvas';
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'Contract page ' + i + ' of ' + doc.numPages);
+    const context = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+    if (!context) throw new Error('canvas');
+    await page.render({ canvasContext: context, viewport }).promise;
+    if (typeof page.cleanup === 'function') page.cleanup();
+    if (token !== pdfRenderToken) return;
+    canvases.push(canvas);
+  }
+  if (token !== pdfRenderToken) return;
+  host.replaceChildren.apply(host, canvases);
+  paintedWidth = cssWidth;
+  host.setAttribute('aria-busy', 'false');
+}
+
+async function showContract(url, token) {
+  const host = document.getElementById('vn-pdf');
+  try {
+    await loadPdfJs();
+    if (token !== pdfRenderToken) return;
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: { Accept: 'application/pdf' },
+      credentials: 'omit',
+      mode: 'cors',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+    });
+    if (token !== pdfRenderToken) return;
+    if (!response.ok) throw new Error('pdf-http');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (token !== pdfRenderToken) return;
+    if (bytes.length < 5 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
+      throw new Error('pdf-type');
+    }
+    pdfBytes = bytes;
+    await paintPdf(host, bytes, token);
+    if (token !== pdfRenderToken) return;
+    mountVictoriaPad();
+    app.setAttribute('aria-busy', 'false');
+    announce('Contract ready to sign');
+  } catch {
+    if (token !== pdfRenderToken) return;
+    renderContractUnavailable(loaded);
+  }
+}
+
+function buildVictoriaPad() {
+  const card = document.createElement('section');
+  card.className = 'card vn-sign';
+  card.id = 'vn-sign';
+  card.hidden = true;
+
+  const heading = document.createElement('h2');
+  heading.textContent = 'Owner buyer Signature';
+
+  const help = document.createElement('p');
+  help.id = 'sign-help';
+  help.className = 'help';
+  help.textContent = 'Sign with your finger.';
+
+  const pad = document.createElement('div');
+  pad.className = 'pad';
+  pad.id = 'signature-pad';
+  const line = document.createElement('div');
+  line.className = 'pad-line';
+  line.setAttribute('aria-hidden', 'true');
+  const hint = document.createElement('p');
+  hint.className = 'pad-hint';
+  hint.setAttribute('aria-hidden', 'true');
+  hint.textContent = 'Sign here';
+  const canvas = document.createElement('canvas');
+  canvas.id = 'signature';
+  canvas.width = 320;
+  canvas.height = 200;
+  canvas.draggable = false;
+  canvas.setAttribute('aria-label', 'Owner buyer Signature');
+  canvas.setAttribute('aria-describedby', 'sign-help');
+  canvas.textContent = 'A signature box.';
+  pad.append(line, hint, canvas);
+
+  const padError = document.createElement('p');
+  padError.id = 'pad-error';
+  padError.className = 'form-error';
+  padError.hidden = true;
+  padError.setAttribute('role', 'alert');
+
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'btn btn-secondary';
+  clear.id = 'clear-signature';
+  clear.textContent = 'Clear';
+  clear.addEventListener('click', clearPad);
+
+  card.append(heading, help, pad, padError, clear);
+  return card;
+}
+
+function mountVictoriaPad() {
+  const card = document.getElementById('vn-sign');
+  const canvas = document.getElementById('signature');
+  const padEl = document.getElementById('signature-pad');
+  if (!card || !canvas || !padEl || activePad) return;
+  if (!canvas.getContext('2d')) {
+    setFormError('This browser cannot record a signature in the box.');
+    return;
+  }
+  card.hidden = false;
+  activePad = createSignaturePad(canvas, () => {
+    if (padHasInk) return;
+    padHasInk = true;
+    padEl.classList.add('has-ink');
+    syncPadButtons();
+    announce('Signature captured');
+  });
+  syncPadButtons();
+}
+
+function renderVictoriaNorman(data) {
+  const money = balanceSentence(data && data.balance_amount);
+  const pdfUrl = httpsUrl(data && data.contract_pdf_url);
+  if (!money) {
+    renderLoadError('The balance on this sign-off could not be read. Please contact MTS Installations.');
+    return;
+  }
+  if (!pdfUrl) {
+    renderContractUnavailable(data);
+    return;
+  }
+
+  cleanupForm();
+  submitting = false;
+  padHasInk = false;
+  const token = pdfRenderToken;
+  const formTitle = victoriaHeading(data);
+  const customer = data && typeof data.customer_name === 'string' ? data.customer_name.trim() : '';
+
+  document.body.dataset.state = 'pending';
+  document.body.dataset.form = 'victoria_norman';
+  document.body.classList.add('is-form');
+  document.title = formTitle + ' · MTS Installations';
+  setTheme(data.is_test === true);
+  app.setAttribute('aria-busy', 'true');
+  app.replaceChildren();
+
+  if (data.is_test === true) {
+    const banner = document.createElement('div');
+    banner.className = 'test-banner';
+    banner.setAttribute('role', 'status');
+    banner.textContent = 'TEST';
+    app.appendChild(banner);
+  }
+
+  const header = document.createElement('header');
+  header.className = 'vn-head';
+  const brand = document.createElement('p');
+  brand.className = 'brand';
+  const mark = document.createElement('span');
+  mark.className = 'brand-mark';
+  mark.setAttribute('aria-hidden', 'true');
+  brand.append(mark, document.createTextNode('MTS Installations'));
+  const title = document.createElement('h1');
+  if (customer) {
+    const kicker = document.createElement('p');
+    kicker.className = 'vn-kicker';
+    kicker.textContent = formTitle;
+    title.textContent = customer;
+    header.append(brand, kicker, title);
+  } else {
+    title.textContent = formTitle;
+    header.append(brand, title);
+  }
+  app.appendChild(header);
+
+  const top = document.createElement('p');
+  top.className = 'balance-line balance-panel';
+  top.id = 'balance-top';
+  top.textContent = money;
+  app.appendChild(top);
+
+  const host = document.createElement('div');
+  host.className = 'vn-pdf';
+  host.id = 'vn-pdf';
+  host.setAttribute('role', 'region');
+  host.setAttribute('aria-label', 'Contract');
+  host.setAttribute('aria-busy', 'true');
+  const loading = document.createElement('p');
+  loading.className = 'help vn-pdf-loading';
+  loading.textContent = 'Loading the contract';
+  host.appendChild(loading);
+  app.appendChild(host);
+
+  app.appendChild(buildVictoriaPad());
+
+  const bar = document.createElement('div');
+  bar.className = 'sign-bar';
+  const error = document.createElement('p');
+  error.id = 'form-error';
+  error.className = 'form-error';
+  error.hidden = true;
+  error.setAttribute('role', 'alert');
+  const barBalance = document.createElement('p');
+  barBalance.className = 'balance-line';
+  barBalance.id = 'balance-bar';
+  barBalance.textContent = money;
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'btn btn-primary';
+  open.id = 'open-sign';
+  open.textContent = 'Sign';
+  open.disabled = true;
+  open.addEventListener('click', confirmSign);
+  bar.append(error, barBalance, open);
+  app.appendChild(bar);
+
+  window.addEventListener('resize', onPdfResize);
+  window.scrollTo(0, 0);
+  title.tabIndex = -1;
+  title.focus({ preventScroll: true });
+  announce(customer ? customer + '. ' + formTitle + '. ' + money : formTitle + '. ' + money);
+  showContract(pdfUrl, token);
 }
 
 function pageAlt(pageNumber) {
@@ -556,6 +912,23 @@ function syncPadButtons() {
   }
   if (clearBtn) clearBtn.disabled = submitting;
   if (padEl) padEl.classList.toggle('is-locked', submitting);
+  if (document.body && document.body.dataset && document.body.dataset.form === 'victoria_norman') {
+    const open = document.getElementById('open-sign');
+    if (open && !submitting) {
+      open.disabled = !padHasInk;
+      open.textContent = 'Sign';
+    }
+  }
+}
+
+function releaseSignButton() {
+  submitting = false;
+  const form = document.body && document.body.dataset ? document.body.dataset.form : '';
+  if (form === 'victoria_norman') {
+    syncPadButtons();
+    return;
+  }
+  setSignButton('Sign', false);
 }
 
 function onEscape(event) {
@@ -652,12 +1025,14 @@ async function confirmSign() {
     setPadError('We could not read that signature. Clear it and sign again.');
     return;
   }
+  const inline = document.body.dataset.form === 'victoria_norman';
   submitting = true;
   syncPadButtons();
-  closePad();
+  if (inline) setPadError('');
+  else closePad();
   setSignButton('Signing...', true);
   setFormError('');
-  paintSigning(signature);
+  if (!inline) paintSigning(signature);
   await postSignature(signature);
 }
 
@@ -968,8 +1343,7 @@ async function postSignature(signature) {
       referrerPolicy: 'no-referrer',
     });
   } catch (error) {
-    submitting = false;
-    setSignButton('Sign', false);
+    releaseSignButton();
     const timedOut = error && error.name === 'AbortError';
     setFormError(timedOut
       ? 'The request timed out. Check your connection and try again.'
@@ -978,6 +1352,14 @@ async function postSignature(signature) {
   }
 
   const body = await parseJson(response);
+  if (response.status === 403 || (body && body.error === 'flag_off')) {
+    renderFlagOff(body);
+    return;
+  }
+  if (response.status === 422 || (body && body.error === 'contract_unavailable')) {
+    renderContractUnavailable(body);
+    return;
+  }
   if (body && body.status === 'processing') {
     renderProcessing();
     return;
@@ -1002,9 +1384,11 @@ async function postSignature(signature) {
     return;
   }
 
-  submitting = false;
-  if (!document.getElementById('open-sign')) return;
-  setSignButton('Sign', false);
+  if (!document.getElementById('open-sign')) {
+    submitting = false;
+    return;
+  }
+  releaseSignButton();
   setFormError(body
     ? submitMessage(response.status)
     : 'The sign-off service sent an unexpected response. Please try again.');
@@ -1049,23 +1433,53 @@ async function handleLoadResponse(response, seq) {
   const data = await parseJson(response);
   if (seq !== loadSeq) return;
   if (!data) {
+    if (response.status === 403) {
+      renderFlagOff(null);
+      return;
+    }
+    if (response.status === 410) {
+      renderExpired();
+      return;
+    }
+    if (response.status === 409) {
+      renderAlreadySigned(loaded);
+      return;
+    }
+    if (response.status === 423) {
+      renderProcessing();
+      return;
+    }
+    if (response.status === 422) {
+      renderContractUnavailable(null);
+      return;
+    }
     renderLoadError('The sign-off service sent an unexpected response. Please try again.');
     return;
   }
   if (data.is_test === true) loaded = data;
+  if (response.status === 403 || data.error === 'flag_off') {
+    loaded = data;
+    renderFlagOff(data);
+    return;
+  }
   if (response.status === 410 || data.status === 'expired') {
     loaded = data;
     renderExpired();
     return;
   }
-  if (data.status === 'processing') {
+  if (data.status === 'processing' || response.status === 423) {
     loaded = data;
     renderProcessing();
     return;
   }
-  if (data.status === 'signed') {
+  if (data.status === 'signed' || data.error === 'already_signed' || response.status === 409) {
     loaded = data;
     renderAlreadySigned(data);
+    return;
+  }
+  if (response.status === 422 || data.error === 'contract_unavailable') {
+    loaded = data;
+    renderContractUnavailable(data);
     return;
   }
   if (!response.ok || data.status !== 'pending') {
@@ -1073,6 +1487,10 @@ async function handleLoadResponse(response, seq) {
     return;
   }
   loaded = data;
+  if (data.form_type === 'victoria_norman') {
+    renderVictoriaNorman(data);
+    return;
+  }
   if (!hasPages(data)) {
     renderUnsupported(data);
     return;
