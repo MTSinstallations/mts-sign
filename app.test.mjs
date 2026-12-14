@@ -48,7 +48,7 @@ test('balance amounts keep two decimals, including zero', () => {
   assert.equal(vm.runInContext('formatBalance(0)', h.context), '$0.00');
   assert.equal(vm.runInContext('formatBalance("0.00")', h.context), '$0.00');
   assert.equal(vm.runInContext('formatBalance(null)', h.context), null);
-  assert.equal(vm.runInContext('balanceSentence(5102.23)', h.context), "Balance for today's order: $5,102.23");
+  assert.equal(vm.runInContext('balanceSentence(5102.23)', h.context), "Installation COD: $5,102.23");
 });
 test('victoria_norman does not use the Costco page renderer', async () => {
   const h = harness();

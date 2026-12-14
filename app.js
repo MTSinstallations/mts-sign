@@ -28,6 +28,7 @@ let padHasInk = false;
 let announceTimer = 0;
 let pdfRenderToken = 0;
 let pdfBytes = null;
+let sheetUrl = null;
 let paintedWidth = 0;
 let pdfResizeTimer = 0;
 let activePdfDoc = null;
@@ -57,6 +58,8 @@ function cleanupForm() {
   delete document.body.dataset.form;
   pdfRenderToken += 1;
   pdfBytes = null;
+  if (sheetUrl) URL.revokeObjectURL(sheetUrl);
+  sheetUrl = null;
   paintedWidth = 0;
   window.clearTimeout(pdfResizeTimer);
   const doc = activePdfDoc;
@@ -156,7 +159,7 @@ function formatBalance(value) {
 
 function balanceSentence(value) {
   const money = formatBalance(value);
-  return money ? "Balance for today's order: " + money : '';
+  return money ? "Installation COD: " + money : '';
 }
 
 function pacificStamp(date) {
@@ -341,12 +344,12 @@ function renderFlagOff(data) {
 function renderContractUnavailable(data) {
   screen({
     state: 'contract-unavailable',
-    title: "The contract isn't available",
-    lede: "We couldn't open the contract for this sign-off. Ask your installer for a new link.",
+    title: "The installation form isn't available",
+    lede: "Please try again or ask your installer to check the paperwork for this job.",
     test: isTestRecord(data),
     body:
       '<section class="card status-card warn">' +
-        "<h2>The contract file isn't ready</h2>" +
+        "<h2>We couldn't load the installation form</h2>" +
         '<p class="help spaced">Nothing was signed.</p>' +
         '<div class="actions">' +
           '<button type="button" class="btn btn-primary" id="retry">Try again</button>' +
@@ -402,7 +405,7 @@ async function paintPdf(host, bytes, token) {
   }
   if (activePdfDoc && activePdfDoc !== doc) activePdfDoc.destroy().catch(() => {});
   activePdfDoc = doc;
-  if (!doc.numPages) throw new Error('pdf-empty');
+  if (doc.numPages !== 1) throw new Error('pdf-empty');
   const cssWidth = host.clientWidth || Math.min(window.innerWidth || 320, 480);
   const ratio = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
   const canvases = [];
@@ -416,7 +419,7 @@ async function paintPdf(host, bytes, token) {
     canvas.height = Math.max(1, Math.floor(viewport.height));
     canvas.className = 'pdf-canvas';
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Contract page ' + i + ' of ' + doc.numPages);
+    canvas.setAttribute('aria-label', 'Installation page ' + i + ' of ' + doc.numPages);
     const context = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
     if (!context) throw new Error('canvas');
     await page.render({ canvasContext: context, viewport }).promise;
@@ -430,32 +433,42 @@ async function paintPdf(host, bytes, token) {
   host.setAttribute('aria-busy', 'false');
 }
 
-async function showContract(url, token) {
+async function showInstallation(encoded, token) {
   const host = document.getElementById('vn-pdf');
   try {
-    await loadPdfJs();
     if (token !== pdfRenderToken) return;
-    const response = await fetchWithTimeout(url, {
-      method: 'GET',
-      headers: { Accept: 'application/pdf' },
-      credentials: 'omit',
-      mode: 'cors',
-      cache: 'no-store',
-      referrerPolicy: 'no-referrer',
-    });
-    if (token !== pdfRenderToken) return;
-    if (!response.ok) throw new Error('pdf-http');
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (token !== pdfRenderToken) return;
+    const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
     if (bytes.length < 5 || bytes[0] !== 0x25 || bytes[1] !== 0x50 || bytes[2] !== 0x44 || bytes[3] !== 0x46) {
       throw new Error('pdf-type');
     }
     pdfBytes = bytes;
-    await paintPdf(host, bytes, token);
+    sheetUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    const view = document.createElement('a');
+    view.href = sheetUrl;
+    view.target = '_blank';
+    view.rel = 'noopener noreferrer';
+    view.className = 'btn btn-secondary';
+    view.textContent = 'View full-size PDF';
+    host.after(view);
+    try {
+      await paintPdf(host, bytes, token);
+    } catch {
+      if (token !== pdfRenderToken) return;
+      // Some phone browsers cannot load the PDF worker. Let the system viewer
+      // open the same bytes before offering the inline signature pad.
+      window.removeEventListener('resize', onPdfResize);
+      host.textContent = 'Open the PDF and review your installation, then return here to sign.';
+      host.setAttribute('aria-busy', 'false');
+      app.setAttribute('aria-busy', 'false');
+      view.addEventListener('click', () => {
+        if (token === pdfRenderToken) mountVictoriaPad();
+      }, { once: true });
+      return;
+    }
     if (token !== pdfRenderToken) return;
     mountVictoriaPad();
     app.setAttribute('aria-busy', 'false');
-    announce('Contract ready to sign');
+    announce('Installation ready to sign');
   } catch {
     if (token !== pdfRenderToken) return;
     renderContractUnavailable(loaded);
@@ -469,12 +482,12 @@ function buildVictoriaPad() {
   card.hidden = true;
 
   const heading = document.createElement('h2');
-  heading.textContent = 'Owner buyer Signature';
+  heading.textContent = 'Customer signature';
 
   const help = document.createElement('p');
   help.id = 'sign-help';
   help.className = 'help';
-  help.textContent = 'Sign with your finger.';
+  help.textContent = 'Sign with your finger after reviewing the installation above.';
 
   const pad = document.createElement('div');
   pad.className = 'pad';
@@ -491,7 +504,7 @@ function buildVictoriaPad() {
   canvas.width = 320;
   canvas.height = 200;
   canvas.draggable = false;
-  canvas.setAttribute('aria-label', 'Owner buyer Signature');
+  canvas.setAttribute('aria-label', 'Customer signature');
   canvas.setAttribute('aria-describedby', 'sign-help');
   canvas.textContent = 'A signature box.';
   pad.append(line, hint, canvas);
@@ -535,12 +548,12 @@ function mountVictoriaPad() {
 
 function renderVictoriaNorman(data) {
   const money = balanceSentence(data && data.balance_amount);
-  const pdfUrl = httpsUrl(data && data.contract_pdf_url);
+  const sheet = data && data.installation_pdf;
   if (!money) {
     renderLoadError('The balance on this sign-off could not be read. Please contact MTS Installations.');
     return;
   }
-  if (!pdfUrl) {
+  if (!sheet || !/^[0-9a-f]{64}$/.test(data.review_hash || '')) {
     renderContractUnavailable(data);
     return;
   }
@@ -599,11 +612,11 @@ function renderVictoriaNorman(data) {
   host.className = 'vn-pdf';
   host.id = 'vn-pdf';
   host.setAttribute('role', 'region');
-  host.setAttribute('aria-label', 'Contract');
+  host.setAttribute('aria-label', 'Installation sign-off');
   host.setAttribute('aria-busy', 'true');
   const loading = document.createElement('p');
   loading.className = 'help vn-pdf-loading';
-  loading.textContent = 'Loading the contract';
+  loading.textContent = 'Loading your installation form';
   host.appendChild(loading);
   app.appendChild(host);
 
@@ -624,7 +637,7 @@ function renderVictoriaNorman(data) {
   open.type = 'button';
   open.className = 'btn btn-primary';
   open.id = 'open-sign';
-  open.textContent = 'Sign';
+  open.textContent = 'Submit';
   open.disabled = true;
   open.addEventListener('click', confirmSign);
   bar.append(error, barBalance, open);
@@ -635,7 +648,7 @@ function renderVictoriaNorman(data) {
   title.tabIndex = -1;
   title.focus({ preventScroll: true });
   announce(customer ? customer + '. ' + formTitle + '. ' + money : formTitle + '. ' + money);
-  showContract(pdfUrl, token);
+  showInstallation(sheet, token);
 }
 
 function pageAlt(pageNumber) {
@@ -916,7 +929,7 @@ function syncPadButtons() {
     const open = document.getElementById('open-sign');
     if (open && !submitting) {
       open.disabled = !padHasInk;
-      open.textContent = 'Sign';
+      open.textContent = 'Submit';
     }
   }
 }
@@ -1336,7 +1349,10 @@ async function postSignature(signature) {
         'Content-Type': 'application/json',
         Accept: 'application/json',
       },
-      body: JSON.stringify({ token, signature }),
+      body: JSON.stringify({
+        token, signature,
+        ...(loaded && loaded.form_type === 'victoria_norman' ? { review_hash: loaded.review_hash } : {}),
+      }),
       credentials: 'omit',
       mode: 'cors',
       cache: 'no-store',
@@ -1354,6 +1370,10 @@ async function postSignature(signature) {
   const body = await parseJson(response);
   if (response.status === 403 || (body && body.error === 'flag_off')) {
     renderFlagOff(body);
+    return;
+  }
+  if (response.status === 412) {
+    renderLoadError('Your installation details changed. Please reload and review the updated form before signing.');
     return;
   }
   if (response.status === 422 || (body && body.error === 'contract_unavailable')) {

@@ -4,9 +4,8 @@ import { readFileSync } from 'node:fs';
 const TOKEN = 'ab'.repeat(32);
 const PDF = readFileSync(new URL('./fixtures/sample-contract.pdf', import.meta.url));
 const API = '**/functions/v1/costco-signoff-sign*';
-const PDF_URL = 'https://contracts.test/sample.pdf';
-const BALANCE = "Balance for today's order: $5,102.23";
-const ZERO = "Balance for today's order: $0.00";
+const BALANCE = "Installation COD: $5,102.23";
+const ZERO = "Installation COD: $0.00";
 
 function pending(balance = 5102.23, header = 'Victoria Norman') {
   return {
@@ -15,7 +14,8 @@ function pending(balance = 5102.23, header = 'Victoria Norman') {
     header,
     customer_name: 'Sample Customer',
     balance_amount: balance,
-    contract_pdf_url: PDF_URL,
+    installation_pdf: PDF.toString('base64'),
+    review_hash: 'd'.repeat(64),
   };
 }
 
@@ -41,9 +41,6 @@ async function mockApi(page, options = {}) {
       contentType: 'application/json',
       body: JSON.stringify(getBody),
     });
-  });
-  await page.route(PDF_URL, async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/pdf', body: PDF });
   });
   return posts;
 }
@@ -97,7 +94,7 @@ async function drawSignature(page, enableSelector) {
   await expect(button).toBeEnabled();
 }
 
-test('renders the contract, shows the balance twice, and submits one signature', async ({ page }, testInfo) => {
+test('renders the installation acceptance page, shows the balance twice, and submits one signature', async ({ page }, testInfo) => {
   const posts = await mockApi(page);
   await openSign(page);
   await expect(page).toHaveTitle('Victoria Norman · MTS Installations');
@@ -126,30 +123,31 @@ test('renders the contract, shows the balance twice, and submits one signature',
   const overlap = Math.min(barBox.y + barBox.height, signBox.y + signBox.height) - Math.max(barBox.y, signBox.y);
   expect(overlap).toBeGreaterThan(12);
   expect(barBox.x + barBox.width).toBeLessThanOrEqual(signBox.x + 4);
-  await expect(page.getByRole('heading', { name: 'Owner buyer Signature' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Customer signature' })).toBeVisible();
   await expect(page.getByText(/initials/i)).toHaveCount(0);
   await expect(page.getByText(/countersign/i)).toHaveCount(0);
   await expect(page.locator('#signature')).toHaveCount(1);
-  await page.screenshot({ path: '/opt/cursor/artifacts/vn-' + testInfo.project.name + '-pending.png' });
+  await page.screenshot({ path: 'test-results/screens/vn-' + testInfo.project.name + '-pending.png' });
 
   await drawSignature(page, '#open-sign');
   await page.locator('#clear-signature').click();
   await expect(page.locator('#open-sign')).toBeDisabled();
   await drawSignature(page, '#open-sign');
   if (testInfo.project.name !== 'desktop') {
-    await page.screenshot({ path: '/opt/cursor/artifacts/vn-' + testInfo.project.name + '-signature.png' });
+    await page.screenshot({ path: 'test-results/screens/vn-' + testInfo.project.name + '-signature.png' });
   }
   await page.locator('#open-sign').click();
   await expect(page.getByRole('heading', { name: 'Signed, thank you' })).toBeVisible();
   expect(posts).toHaveLength(1);
   expect(posts[0].token).toBe(TOKEN);
-  expect(Object.keys(posts[0]).sort()).toEqual(['signature', 'token']);
+  expect(posts[0].review_hash).toBe('d'.repeat(64));
+  expect(Object.keys(posts[0]).sort()).toEqual(['review_hash', 'signature', 'token']);
   expect(posts[0].signature).toMatch(/^data:image\/png;base64,/);
   const png = Buffer.from(posts[0].signature.split(',')[1], 'base64');
   expect(png[0]).toBe(0x89);
   expect(png[1]).toBe(0x50);
   if (testInfo.project.name !== 'pixel-7') {
-    await page.screenshot({ path: '/opt/cursor/artifacts/vn-' + testInfo.project.name + '-signed.png' });
+    await page.screenshot({ path: 'test-results/screens/vn-' + testInfo.project.name + '-signed.png' });
   }
 });
 
@@ -160,17 +158,17 @@ test('shows a zero balance twice', async ({ page }, testInfo) => {
   await expect(page.locator('#balance-bar')).toHaveText(ZERO);
   await expect(page.locator('#vn-pdf canvas')).toHaveCount(1);
   if (testInfo.project.name === 'desktop') {
-    await page.screenshot({ path: '/opt/cursor/artifacts/vn-desktop-zero-balance.png' });
+    await page.screenshot({ path: 'test-results/screens/vn-desktop-zero-balance.png' });
   }
 });
 
 test('uses the header from the response', async ({ page }) => {
-  await mockApi(page, { getBody: pending(12.5, 'Victoria Norman Contract') });
+  await mockApi(page, { getBody: pending(12.5, 'Victoria Norman Installation') });
   await openSign(page);
-  await expect(page.locator('.vn-kicker')).toHaveText('Victoria Norman Contract');
-  await expect(page).toHaveTitle('Victoria Norman Contract · MTS Installations');
+  await expect(page.locator('.vn-kicker')).toHaveText('Victoria Norman Installation');
+  await expect(page).toHaveTitle('Victoria Norman Installation · MTS Installations');
   await expect(page.getByText('Costco sign-off')).toHaveCount(0);
-  await expect(page.locator('#balance-top')).toHaveText("Balance for today's order: $12.50");
+  await expect(page.locator('#balance-top')).toHaveText("Installation COD: $12.50");
 });
 
 const loadErrors = [
@@ -179,7 +177,7 @@ const loadErrors = [
   { name: 'expired', status: 410, body: { error: 'expired', status: 'expired' }, heading: 'This link has expired' },
   { name: 'already signed', status: 409, body: { error: 'already_signed', status: 'signed', signed_at: '2026-12-01T17:00:00Z' }, heading: 'Already signed' },
   { name: 'processing', status: 423, body: { status: 'processing' }, heading: 'Your signature is being checked' },
-  { name: 'contract unavailable', status: 422, body: { error: 'contract_unavailable' }, heading: "The contract isn't available" },
+  { name: 'contract unavailable', status: 422, body: { error: 'contract_unavailable' }, heading: "The installation form isn't available" },
 ];
 
 for (const item of loadErrors) {
@@ -190,11 +188,11 @@ for (const item of loadErrors) {
     await expect(page.locator('#open-sign')).toHaveCount(0);
     if (testInfo.project.name === 'desktop') {
       await page.screenshot({
-        path: '/opt/cursor/artifacts/vn-desktop-' + item.name.replace(/\s+/g, '-') + '.png',
+        path: 'test-results/screens/vn-desktop-' + item.name.replace(/\s+/g, '-') + '.png',
       });
     }
     if (testInfo.project.name === 'iphone-13' && item.status === 403) {
-      await page.screenshot({ path: '/opt/cursor/artifacts/vn-iphone-13-flag-off.png' });
+      await page.screenshot({ path: 'test-results/screens/vn-iphone-13-flag-off.png' });
     }
   });
 }
@@ -209,7 +207,7 @@ test('a bad signature can be corrected', async ({ page }, testInfo) => {
   expect(posts).toHaveLength(1);
   await expect(page.locator('#open-sign')).toBeEnabled();
   if (testInfo.project.name === 'desktop') {
-    await page.screenshot({ path: '/opt/cursor/artifacts/vn-desktop-bad-signature.png' });
+    await page.screenshot({ path: 'test-results/screens/vn-desktop-bad-signature.png' });
   }
 });
 
@@ -267,7 +265,7 @@ test('a missing contract on submit explains that the contract is unavailable', a
   await expect(page.locator('#vn-pdf canvas')).toHaveCount(1);
   await drawSignature(page, '#open-sign');
   await page.locator('#open-sign').click();
-  await expect(page.getByRole('heading', { name: "The contract isn't available" })).toBeVisible();
+  await expect(page.getByRole('heading', { name: "The installation form isn't available" })).toBeVisible();
 });
 
 test('the Costco form still uses its own title and one signature for both pages', async ({ page }, testInfo) => {
@@ -313,7 +311,7 @@ test('the Costco form still uses its own title and one signature for both pages'
   await expect(page.locator('#vn-pdf')).toHaveCount(0);
   await expect(page.getByText(BALANCE)).toHaveCount(0);
   if (testInfo.project.name === 'desktop') {
-    await page.screenshot({ path: '/opt/cursor/artifacts/costco-desktop-pending.png' });
+    await page.screenshot({ path: 'test-results/screens/costco-desktop-pending.png' });
   }
   await page.locator('#open-sign').click();
   await expect(page.getByRole('heading', { name: 'Sign both pages' })).toBeVisible();
@@ -331,4 +329,32 @@ test('an unknown form still says it is not supported', async ({ page }) => {
   await openSign(page);
   await expect(page.getByRole('heading', { name: "This form isn't available" })).toBeVisible();
   await expect(page.getByText('other_form')).toBeVisible();
+});
+
+test('never opens a legacy quote URL in place of the installation sheet', async ({ page }) => {
+  await mockApi(page, {getBody: {...pending(), installation_pdf: null, contract_pdf_url:'https://example.test/quote.pdf'}});
+  await openSign(page);
+  await expect(page.getByText("The installation form isn't available")).toBeVisible();
+  await expect(page.locator('#signature')).toHaveCount(0);
+});
+
+test('changed sheet requires a fresh review', async ({ page }) => {
+  await mockApi(page, {postStatus:412, postBody:{error:'review_changed'}});
+  await openSign(page);
+  await drawSignature(page, '#open-sign');
+  await page.locator('#open-sign').click();
+  await expect(page.getByText(/installation details changed/)).toBeVisible();
+  await expect(page.locator('#signature')).toHaveCount(0);
+});
+
+test('a phone without a PDF worker can open the same sheet in its viewer before signing', async ({page}) => {
+  await mockApi(page);
+  await page.route('**/vendor/pdfjs/pdf.min.mjs', route => route.abort());
+  await openSign(page);
+  await expect(page.getByText(/Open the PDF and review/)).toBeVisible();
+  await expect(page.locator('#signature')).toBeHidden();
+  const link = page.getByRole('link', {name: 'View full-size PDF'});
+  expect(await link.evaluate(async a => (await (await fetch(a.href)).arrayBuffer()).byteLength)).toBe(PDF.length);
+  await link.click();
+  await expect(page.locator('#signature')).toBeVisible();
 });
